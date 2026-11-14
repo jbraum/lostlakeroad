@@ -9,7 +9,7 @@
 <style>html,body{height:100%;margin:0;background:#0f1719;overflow:hidden;color-scheme:dark}</style>
 </head>
 <body>
-<!-- built 2026-11-06 08:38 -->
+<!-- built 2026-11-14 11:37 -->
 <div id="app"></div>
 <pre id="boot-err" hidden style="position:fixed;left:12px;right:12px;bottom:12px;z-index:99;margin:0;padding:10px 12px;background:#5a1d17;color:#ffe9e3;font:12px/1.4 monospace;white-space:pre-wrap;border-radius:6px"></pre>
 <!-- error bar -->
@@ -5193,6 +5193,406 @@ H.registerScheme({
     H.site.all(B, {});
   }
 });
+
+</script>
+<!-- src/schemes/02-framing.js -->
+<script>
+// Framing view: the house as it stands, stripped to studs, joists and roof framing, with the walls most likely
+// to be load-bearing picked out in colour. Nothing here is measured from the structure itself; it is inferred
+// from the floor plan, how the walls stack, the photos, and how houses of this type and era are usually framed.
+//
+// Wall positions are not copied: the as-is wall parts (H.house.lowerWalls, mainWalls, shell, workshop) are run
+// against a recording builder, and each recorded wall is redrawn as framing. A geometry fix in house.js therefore
+// reaches this view too. Walls are classed by position in classify() below.
+(function () {
+'use strict';
+
+const S = 0.125;          // 1.5 in stud face
+const D_INT = 0.29;       // 2x4 depth
+const D_EXT = 0.46;       // 2x6 depth (exterior; estimated)
+const OC = 16 / 12;       // 16 in on centre
+const JOIST_TOP = 8.97, JOIST_D = 0.77;  // main floor joists, 2x10, under a 0.03 ft subfloor line at y=9
+const LOWER_TOP = JOIST_TOP - JOIST_D;    // lower walls stop under the joists
+const MAIN_TOP = 17;                      // main walls are 8 ft, trusses bear on them
+const GARAGE_WALL_X = 50.9, GARAGE_BEAM_X = 61.5;
+
+function mats() {
+  const m = (n, color, r) => { if (!H.mats[n]) H.mat(n, { color, roughness: r || 0.85 }); };
+  m('frBear', '#d24b32');   // load-bearing wall framing
+  m('frMaybe', '#e8a93a');  // possibly load-bearing
+  m('frStud', '#e6d8b8');   // non-bearing partition
+  m('frBeam', '#3f7fd6');   // beams, headers in bearing walls, posts, girders
+  m('frJoist', '#c9ab7c');  // joists, rafters, truss members
+}
+const CLASS_MAT = { bear: 'frBear', maybe: 'frMaybe', non: 'frStud' };
+
+// ---------- recording walls from the as-is parts ----------
+function record(part, tag) {
+  const out = [];
+  const rec = new Proxy({}, {
+    get(t, k) {
+      if (k === 'wall') return o => out.push(Object.assign({ tag }, o));
+      if (k === 'terrainAt') return H.terrain;
+      return function () {};
+    }
+  });
+  H.house[part](rec, H.house.defaults);
+  return out;
+}
+
+function normalise(o) {
+  const ax = o.a[0], az = o.a[1], bx = o.b[0], bz = o.b[1];
+  const axis = Math.abs(bx - ax) >= Math.abs(bz - az) ? 'x' : 'z';
+  const ua = axis === 'x' ? ax : az, ub = axis === 'x' ? bx : bz;
+  const sign = ub >= ua ? 1 : -1;
+  const y0 = o.y0 === undefined ? 0 : o.y0, h = o.h === undefined ? 8 : o.h, t = o.t === undefined ? 0.5 : o.t;
+  const ops = (o.openings || []).map(p => {
+    const uc = ua + sign * p.at, w = p.w === undefined ? 3 : p.w;
+    const type = p.type || 'open';
+    const sill = p.sill === undefined ? (type === 'window' ? 3 : 0) : p.sill;
+    return { lo: uc - w / 2, hi: uc + w / 2, type, sill, head: p.head === undefined ? 6.8 : p.head };
+  }).sort((p, q) => p.lo - q.lo);
+  return {
+    tag: o.tag, axis, c: axis === 'x' ? az : ax, u1: Math.min(ua, ub), u2: Math.max(ua, ub),
+    y0, h, t, ops, a: o.a, b: o.b
+  };
+}
+
+// Which walls carry load. Main floor joists are taken to span front to back (+z), lapping over a central
+// bearing line in the lower floor; the roof is taken to be trussed, front to back.
+function classify(w) {
+  const near = (v, k, tol) => Math.abs(v - k) < (tol || 0.3);
+  if (w.tag === 'shell' || w.tag === 'workshop') return 'bear';
+  if (w.tag === 'lower') {
+    if (w.axis === 'x' && w.c > 10.5 && w.c < 12.6) return 'bear';           // central line: divider, hall, kitchen
+    if (w.axis === 'z' && near(w.c, GARAGE_WALL_X)) return 'bear';            // house/garage wall under the family room
+    if (w.axis === 'z' && (near(w.c, 24.75) || near(w.c, 29.15))) return 'maybe'; // stair wall, hall jog
+    return 'non';
+  }
+  if (w.tag === 'main') {
+    if (w.axis === 'x' && w.c > 8.5 && w.c < 14.5 && w.u2 - w.u1 > 3 && w.h >= 6) return 'maybe'; // hall walls
+    if (w.axis === 'z' && near(w.c, 49.35)) return 'maybe';                   // thick kitchen/family wall
+    return 'non';
+  }
+  return 'non';
+}
+
+// ---------- wall framing ----------
+function frameWall(B, w, cls) {
+  const L = w.u2 - w.u1;
+  if (L < 0.3 || w.t < 0.15) return;
+  const ext = w.tag === 'shell' || w.tag === 'workshop';
+  const d = Math.min(Math.max(w.t - 0.04, 0.2), ext ? D_EXT : D_INT);
+  const y0 = w.y0;
+  let top;
+  if (w.tag === 'workshop') top = y0 + w.h;
+  else if (y0 >= 8.5) top = Math.min(y0 + w.h, MAIN_TOP);
+  else top = w.h <= 4 ? y0 + w.h : LOWER_TOP;
+  const mat = CLASS_MAT[cls];
+  const layer = y0 >= 8.5 ? 'main' : undefined;
+  const put = (u1, u2, y1, y2, m) => {
+    if (u2 - u1 < 1e-3 || y2 - y1 < 1e-3) return;
+    const o = layer ? { layer } : {};
+    if (w.axis === 'x') B.box(u1, y1, w.c - d / 2, u2, y2, w.c + d / 2, m, o);
+    else B.box(w.c - d / 2, y1, u1, w.c + d / 2, y2, u2, m, o);
+  };
+
+  // Lower rear wall is concrete to about 3 ft, since the back yard sits higher than the lower floor (estimate).
+  let base = y0;
+  if (w.tag === 'shell' && y0 < 1 && w.axis === 'x' && w.c < 1.5) {
+    base = y0 + 3;
+    if (w.axis === 'x') B.box(w.u1, y0, w.c - w.t / 2, w.u2, base, w.c + w.t / 2, 'concrete');
+  }
+
+  const ops = w.ops.map(p => Object.assign({}, p, { lo: Math.max(p.lo, w.u1), hi: Math.min(p.hi, w.u2) })).filter(p => p.hi - p.lo > 0.2);
+  const passable = p => p.type !== 'window' && p.sill < 0.05;
+  const plate = top - 2 * S;
+
+  // Bottom plate, broken at doorways.
+  let cur = w.u1;
+  ops.filter(passable).forEach(p => { put(cur, p.lo, base, base + S, mat); cur = Math.max(cur, p.hi); });
+  put(cur, w.u2, base, base + S, mat);
+  // Double top plate.
+  if (top - base > 1) { put(w.u1, w.u2, plate, plate + S, mat); put(w.u1, w.u2, plate + S, top, mat); }
+  else { put(w.u1, w.u2, top - S, top, mat); return; } // short pony wall: cap only
+
+  const studTop = plate;
+  const busy = [];
+  ops.forEach(p => {
+    const bearing = cls !== 'non';
+    const span = p.hi - p.lo;
+    const hd = bearing ? (span > 6 ? 0.96 : span > 3.5 ? 0.77 : 0.6) : 0.25;
+    const yh1 = Math.max(base + 1, Math.min(y0 + p.head, studTop - hd));
+    const yh2 = yh1 + hd;
+    // King and jack studs.
+    put(p.lo - 2 * S, p.lo - S, base + S, studTop, mat);
+    put(p.hi + S, p.hi + 2 * S, base + S, studTop, mat);
+    put(p.lo - S, p.lo, base + S, yh1, mat);
+    put(p.hi, p.hi + S, base + S, yh1, mat);
+    // Header: blue where it carries load, otherwise a flat header in the wall's colour.
+    put(p.lo - S, p.hi + S, yh1, yh2, bearing ? 'frBeam' : mat);
+    // Window sill and cripples.
+    const sillY = y0 + p.sill;
+    if (!passable(p) && sillY > base + 0.3) put(p.lo, p.hi, sillY - S, sillY, mat);
+    for (let u = w.u1 + Math.ceil((p.lo - w.u1) / OC) * OC; u < p.hi - S; u += OC) {
+      if (u < p.lo) continue;
+      put(u, u + S, yh2, studTop, mat);
+      if (!passable(p) && sillY > base + 0.3) put(u, u + S, base + S, sillY - S, mat);
+    }
+    busy.push([p.lo - 2 * S - 0.05, p.hi + 2 * S + 0.05]);
+  });
+  // Common studs on a 16 in grid, plus end studs.
+  const pos = [];
+  for (let u = w.u1; u <= w.u2 - S + 1e-6; u += OC) pos.push(u);
+  if (w.u2 - S - pos[pos.length - 1] > 0.2) pos.push(w.u2 - S);
+  pos.forEach(u => {
+    if (busy.some(b => u + S > b[0] && u < b[1])) return;
+    put(u, u + S, base + S, studTop, mat);
+  });
+}
+
+function wallCollide(B, w, top) {
+  let cur = w.u1;
+  const seg = (u1, u2) => {
+    if (u2 - u1 < 0.02) return;
+    if (w.axis === 'x') B.addCollider(u1, w.y0, w.c - w.t / 2, u2, top, w.c + w.t / 2);
+    else B.addCollider(w.c - w.t / 2, w.y0, u1, w.c + w.t / 2, top, u2);
+  };
+  w.ops.filter(p => p.type !== 'window' && p.sill < 0.05).forEach(p => { seg(cur, p.lo); cur = Math.max(cur, p.hi); });
+  seg(cur, w.u2);
+  // Feeds the floor plan minimap.
+  B._lists().walls.push({
+    x1: w.a[0], z1: w.a[1], x2: w.axis === 'x' ? w.b[0] : w.a[0], z2: w.axis === 'x' ? w.a[1] : w.b[1],
+    y0: w.y0, h: w.h, axis: w.axis, openings: w.ops.map(p => ({ lo: p.lo, hi: p.hi, type: p.type, sill: p.sill }))
+  });
+}
+
+// ---------- sloped members ----------
+const unit = new THREE.BoxGeometry(1, 1, 1);
+const vA = new THREE.Vector3(), vB = new THREE.Vector3(), vDir = new THREE.Vector3(), vSide = new THREE.Vector3(), vUp = new THREE.Vector3();
+const UP = new THREE.Vector3(0, 1, 0), XAX = new THREE.Vector3(1, 0, 0);
+function stick(B, p, q, w, d, mat, layer) {
+  vA.set(p[0], p[1], p[2]); vB.set(q[0], q[1], q[2]);
+  vDir.subVectors(vB, vA); const len = vDir.length(); if (len < 0.05) return;
+  vDir.normalize();
+  vSide.crossVectors(vDir, Math.abs(vDir.y) > 0.95 ? XAX : UP).normalize();
+  vUp.crossVectors(vSide, vDir).normalize();
+  const m = new THREE.Mesh(unit, H.mats[mat]);
+  m.matrixAutoUpdate = false;
+  m.matrix.makeBasis(vSide, vUp, vDir);
+  m.matrix.scale(new THREE.Vector3(w, d, len));
+  m.matrix.setPosition((p[0] + q[0]) / 2, (p[1] + q[1]) / 2, (p[2] + q[2]) / 2);
+  B.mesh(m, { merge: true, layer });
+}
+
+// Hip roof framing to match B.hipRoof: common trusses between the hip girders, jack rafters on the four slopes,
+// hip rafters and ceiling joists. r = {x1,z1,x2,z2 (eave line), eaveY, ridgeY, inset, wall:{x1,z1,x2,z2}, bottomY, layer}
+function hipFrame(B, r) {
+  const half = (r.z2 - r.z1) / 2, zm = (r.z1 + r.z2) / 2;
+  const s = (r.ridgeY - r.eaveY) / half;
+  const off = 0.2; // member centre sits below the roof surface
+  const roofY = (x, z) => r.eaveY + s * Math.min(z - r.z1, r.z2 - z, x - r.x1, r.x2 - x) - off;
+  const xr1 = r.x1 + r.inset, xr2 = r.x2 - r.inset;
+  const W = r.wall, by = r.bottomY, lay = r.layer;
+  const chord = (x, z1, z2, mat, w) => stick(B, [x, by + 0.15, z1], [x, by + 0.15, z2], w || S, 0.29, mat, lay);
+  const truss = (x, mat, w) => {
+    w = w || S;
+    const top = [x, roofY(x, zm), zm];
+    stick(B, [x, roofY(x, r.z1), r.z1], top, w, 0.29, mat, lay);
+    stick(B, [x, roofY(x, r.z2), r.z2], top, w, 0.29, mat, lay);
+    chord(x, W.z1, W.z2, mat, w);
+    // Fink webs.
+    const Lz = W.z2 - W.z1, b1 = W.z1 + Lz / 3, b2 = W.z1 + 2 * Lz / 3;
+    const t1 = (r.z1 + zm) / 2 + 1, t2 = (r.z2 + zm) / 2 - 1;
+    [[b1, t1], [b1, zm], [b2, zm], [b2, t2]].forEach(k => stick(B, [x, by + 0.2, k[0]], [x, roofY(x, k[1]), k[1]], w, 0.29, mat, lay));
+    // Heel verticals over the walls.
+    [W.z1, W.z2].forEach(z => stick(B, [x, by + 0.2, z], [x, roofY(x, z), z], w, 0.29, mat, lay));
+  };
+  // Commons at 2 ft, hip girders doubled and blue.
+  for (let x = xr1 + 2; x < xr2 - 0.5; x += 2) truss(x, 'frJoist');
+  truss(xr1, 'frBeam', 0.25); truss(xr2, 'frBeam', 0.25);
+  // Ridge.
+  stick(B, [xr1, r.ridgeY - off, zm], [xr2, r.ridgeY - off, zm], S, 0.6, 'frJoist', lay);
+  // Hip rafters, corner to ridge end.
+  [[r.x1, r.z1, xr1], [r.x1, r.z2, xr1], [r.x2, r.z1, xr2], [r.x2, r.z2, xr2]].forEach(k =>
+    stick(B, [k[0], r.eaveY - off, k[1]], [k[2], r.ridgeY - off, zm], 0.25, 0.6, 'frBeam', lay));
+  // Side jacks in the hip ends: along z from each eave up to the hip line.
+  const sideJacks = (x) => {
+    const reach = x - r.x1 < r.x2 - x ? x - r.x1 : r.x2 - x;
+    if (reach < 0.4) return;
+    stick(B, [x, roofY(x, r.z1), r.z1], [x, roofY(x, r.z1 + reach), r.z1 + reach], S, 0.29, 'frJoist', lay);
+    stick(B, [x, roofY(x, r.z2), r.z2], [x, roofY(x, r.z2 - reach), r.z2 - reach], S, 0.29, 'frJoist', lay);
+    if (x > W.x1 && x < W.x2) chord(x, W.z1, W.z2, 'frJoist');
+  };
+  for (let x = xr1 - 2; x > r.x1 + 0.3; x -= 2) sideJacks(x);
+  for (let x = xr2 + 2; x < r.x2 - 0.3; x += 2) sideJacks(x);
+  // End jacks: along x from each end eave to the hip line (or the girder).
+  for (let z = r.z1 + 2; z < r.z2 - 0.3; z += 2) {
+    const reach = Math.min(z - r.z1, r.z2 - z, r.inset);
+    [[r.x1, r.x1 + reach], [r.x2, r.x2 - reach]].forEach(k =>
+      stick(B, [k[0], roofY(k[0], z), z], [k[1], roofY(k[1], z), z], S, 0.29, 'frJoist', lay));
+  }
+}
+
+// ---------- floor framing ----------
+// Front face of the main floor, by x (the stair/dining stretch is recessed).
+const mainFront = x => (x > 18.75 && x < 37.75) ? 24.9 : 25.65;
+// Central bearing line under the main floor joists.
+const beamLine = x => x < 18.6 ? 12.4 : x < 29.15 ? 12.25 : 10.75;
+const HOLES = [
+  { x1: 18.35, x2: 21.3, z1: 15.65, z2: 21.15 },  // chimney, framed clear
+  { x1: 21.35, x2: 28.25, z1: 15.4, z2: 24.9 }    // stairwell
+];
+
+function joistZ(B, x, z1, z2, mat) {
+  // Splits a joist run around floor openings.
+  let segs = [[z1, z2]];
+  HOLES.forEach(h => {
+    if (x + S <= h.x1 || x >= h.x2) return;
+    const next = [];
+    segs.forEach(g => {
+      if (g[1] <= h.z1 || g[0] >= h.z2) { next.push(g); return; }
+      if (g[0] < h.z1) next.push([g[0], h.z1 - 2 * S]);
+      if (g[1] > h.z2) next.push([h.z2 + 2 * S, g[1]]);
+    });
+    segs = next;
+  });
+  segs.forEach(g => { if (g[1] - g[0] > 0.2) B.box(x, LOWER_TOP, g[0], x + S, JOIST_TOP, g[1], mat, { layer: 'main' }); });
+}
+
+function mainFloor(B) {
+  const J = 'frJoist', yb = LOWER_TOP, yt = JOIST_TOP, o = { layer: 'main' };
+  // House part, x 0.25 to the garage wall: joists front to back, lapped over the central line.
+  for (let x = 0.4; x < GARAGE_WALL_X - 0.2; x += OC) {
+    const zl = beamLine(x);
+    joistZ(B, x, 0.375, zl + 0.3, J);
+    joistZ(B, x + S, zl - 0.3, mainFront(x) - S, J);
+  }
+  // Trimmers and headers round the openings.
+  HOLES.forEach(h => {
+    const zl = beamLine(h.x1);
+    [[h.x1 - 2 * S, h.x1], [h.x2, h.x2 + 2 * S]].forEach(k => B.box(k[0], yb, zl - 0.3, k[1], yt, Math.min(mainFront(k[0]), 25.65) - S, J, o));
+    B.box(h.x1 - 2 * S, yb, h.z1 - 2 * S, h.x2 + 2 * S, yt, h.z1, 'frBeam', o);
+    if (h.z2 < mainFront(h.x1) - 0.3) B.box(h.x1 - 2 * S, yb, h.z2, h.x2 + 2 * S, yt, h.z2 + 2 * S, 'frBeam', o);
+  });
+  // Rim joists.
+  B.box(0.25, yb, 0.25, GARAGE_BEAM_X, yt, 0.25 + S, J, o);
+  B.box(0.25, yb, 0.25, 0.25 + S, yt, 25.65, J, o);
+  [[0.25, 18.75], [18.75, 37.75], [37.75, GARAGE_BEAM_X]].forEach(k => {
+    const z = mainFront((k[0] + k[1]) / 2);
+    B.box(k[0], yb, z - S, k[1], yt, z, J, o);
+  });
+  // Over the garage: joists run across (x), from the garage wall to a beam under the main floor's end wall,
+  // and on as the deck joists to the garage's far wall.
+  for (let z = 0.5; z < 25.5; z += OC) {
+    const xEnd = z < 24.65 ? 73.5 : GARAGE_BEAM_X;
+    B.box(GARAGE_WALL_X, yb, z, xEnd, yt, z + S, J, o);
+  }
+  B.box(73.5 - S, yb, 0, 73.5, yt, 24.65, J, o);
+  // Garage beam (estimated glulam) carrying the main floor's end wall, on the pier between the garage doors.
+  B.box(GARAGE_BEAM_X - 0.27, 6.95, 0.4, GARAGE_BEAM_X + 0.27, yb, 24.65, 'frBeam');
+  B.box(GARAGE_BEAM_X - 0.25, 0, 23.9, GARAGE_BEAM_X + 0.25, 6.95, 24.4, 'frBeam', { collide: true });
+  B.box(GARAGE_BEAM_X - 0.25, 3, 0.75, GARAGE_BEAM_X + 0.25, 6.95, 1.25, 'frBeam', { collide: true });
+}
+
+function decks(B) {
+  const J = 'frJoist', y1 = 8.3, y2 = 8.92, o = { layer: 'main' };
+  const xE = H.M(130, 0)[0], zE = H.M(0, 240)[1], xW = H.M(1755, 0)[0], zF = H.M(0, 885)[1];
+  // East deck over the covered patio: joists from the house wall out to a beam on the patio arches.
+  for (let z = zE + 0.2; z < 25.9; z += OC) B.box(xE, y1, z, 0.25, y2, z + S, J, o);
+  B.box(-7.85, 7.55, zE, -7.1, y1, 25.9, 'frBeam');
+  [[-3.6, -3.25], [4.5, 6.5], [14.25, 15.75], [24.25, 25.9]].forEach(p => B.box(-7.85, 0, p[0], -7.1, 7.55, p[1], 'brick', { collide: true }));
+  // Front balcony and the front of the north deck: joists from the house front out over the arcade beam.
+  for (let x = 17.9; x < xW - 0.1; x += OC) {
+    const z0 = x > 61.5 ? 24.65 : mainFront(x);
+    B.box(x, y1, z0, x + S, y2, zF, J, o);
+  }
+  B.box(17.75, y1, zF - S, xW, y2, zF, J, o);
+  B.box(17.75, 7.6, 27.6, 72.5, y1, 29, 'frBeam');
+  [[17.75, 18.7], [26.3, 27.3], [36.5, 37.5], [49.5, 51.2], [60.8, 62], [71.6, 72.5]].forEach(p =>
+    B.box(p[0], 0, 27.6, p[1], 7.6, 29, 'brick', { collide: true }));
+  // Walk surfaces (decking left off so the joists show) and simple guards.
+  B.addWalk(xE, zE, 0.25, 25.9, 9);
+  B.addWalk(17.75, 25.15, xW, zF, 9);
+  B.addWalk(61.5, -0.1, xW, zF, 9);
+  const rail = (a, b) => B.rail(a, b, 9, { h: 3.2, style: 'cable', mat: 'blackMetal' });
+  rail([xE, zE], [xE, 25.9]); rail([xE, zE], [0, zE]); rail([xE, 25.9], [0, 25.9]);
+  rail([17.75, 25.9], [17.75, zF]); rail([17.75, zF], [xW, zF]); rail([xW, -0.1], [xW, zF]); rail([61.75, -0.1], [xW, -0.1]);
+}
+
+function walkMain(B) {
+  B.addWalk(0.25, 0.25, GARAGE_BEAM_X, 15.4, 9);
+  B.addWalk(0.25, 15.4, 21.35, 25.65, 9);
+  B.addWalk(28.25, 15.4, GARAGE_BEAM_X, 25.65, 9);
+  B.addWalk(18.75, 24.9, 37.75, 25.65, 9);
+}
+
+function stairs(B) {
+  B.stairs({ x1: 25.1, z1: 20.16, x2: 30.15, z2: 23.25, y0: 0, y1: 4.5, risers: 7, dir: '-x', mat: 'frJoist' });
+  B.box(21.4, 4.2, 19.75, 25.1, 4.5, 23.25, 'frJoist', { walk: true });
+  B.stairs({ x1: 21.35, z1: 15.4, x2: 24.5, z2: 19.75, y0: 4.5, y1: 9, risers: 7, dir: '-z', mat: 'frJoist' });
+}
+
+// ---------- scheme ----------
+H.registerScheme({
+  id: 'framing',
+  name: 'Framing and bearing walls',
+  tagline: 'The house as it stands, stripped to the framing',
+  blurb: 'Every wall from the floor plan is drawn as studs, plates and headers, with the floor joists, decks and roof framing above. Colours: red studs are walls that are almost certainly load-bearing; amber are walls that may be; pale wood are partitions that most likely carry nothing; blue members are beams, headers and posts that carry load. Use Overview and the Show buttons to peel off the roof and main floor. Nothing here was measured from the structure, so treat it as a guide for questions to ask an engineer, not as an answer.',
+  scope: 'Existing condition, structure only (inferred)',
+  notes: [
+    'Estimated: everything on this page. The positions of the walls come from the measured floor plan, but which ones carry load is inferred from how the walls line up between floors, the photos, and how houses of this type and era are usually built. No one has opened a wall, looked in the attic or seen drawings.',
+    'Estimated: the main floor joists are taken to span front to back, from the rear wall to the front wall, resting midway on a line of lower floor walls: the dining/living divider with the brick arches, the wall along the lower hall, and the wall between the old lower kitchen and the entry. That line is red. Its walls sit right under the main floor bedroom and hall walls, which is the usual sign of a bearing line.',
+    'Important for the renovation: the approved floor plan removes that red line in the lower floor (the brick arch divider and the kitchen-to-entry wall). That is normally done by putting in a beam, flush or dropped, with posts down to new footings, designed by an engineer. Allow for it in the budget.',
+    'Estimated: the roof is drawn as trusses spanning front to back, which would make the main floor’s interior walls non-bearing. If the attic shows rafters with ceiling joists instead, the amber hall walls on the main floor are probably holding up the ceiling, and removing them (as the new plan does) also needs a beam. A look in the attic hatch settles this.',
+    'Estimated: the main floor’s north end wall stands over the garage, not over a wall. It is drawn resting on a beam across the garage ceiling, carried at the front by the brick pier between the two garage doors, which lines up exactly with that wall. A beam of that span would be large (roughly an 18 in deep glulam or a steel beam); check the garage ceiling.',
+    'Estimated: the wall between the house and the garage is red because the family room floor above spans from it to the garage beam. The thick kitchen/family wall on the main floor is amber for the same reason.',
+    'Observed, purpose unknown: listing photo 16 shows a dropped beam or bulkhead across the old lower kitchen ceiling. It is drawn in amber where it appears; it could be a beam, ducting or plumbing.',
+    'Estimated: the front balcony and the east deck are drawn as joists resting on beams over the brick arcade and the patio arches, so those piers carry real load. The 2x6 exterior walls, 2x4 partitions, 2x10 joists at 16 in and trusses at 24 in are typical sizes, not measured.',
+    'Estimated: the lower rear wall is drawn as concrete to about 3 ft, because the back yard is higher than the lower floor. The chimney is brick on its own footing and carries only itself; the floor is framed around it and the stairwell with doubled headers (blue).',
+    'Before removing or cutting any wall, get a structural engineer to confirm. In Nanaimo, removing a bearing wall needs a building permit.',
+  ],
+  build(B) {
+    mats();
+    const walls = []
+      .concat(record('lowerWalls', 'lower'), record('mainWalls', 'main'), record('shell', 'shell'), record('workshop', 'workshop'))
+      .map(normalise);
+    walls.forEach(w => {
+      const cls = classify(w);
+      frameWall(B, w, cls);
+      const top = w.tag === 'workshop' ? w.y0 + w.h : w.y0 >= 8.5 ? MAIN_TOP : (w.h <= 4 ? w.y0 + w.h : LOWER_TOP);
+      if (w.t >= 0.15) wallCollide(B, w, top);
+    });
+
+    // Slabs.
+    B.floor(0.35, 0.4, 72.25, 24.65, 0.02, 'concrete');
+    B.floor(19, 23.5, 38, 24.65, 0.02, 'concrete');
+    mainFloor(B);
+    walkMain(B);
+    decks(B);
+    stairs(B);
+    // Lower kitchen beam or bulkhead seen in photo 16 (position estimated).
+    B.box(29.4, 7.3, 4.0, 42.2, LOWER_TOP, 4.9, 'frMaybe');
+    // Chimney and its lower mass are masonry.
+    H.house.chimney(B, { stairTile: 'brick' });
+
+    hipFrame(B, { x1: -2, z1: -2, x2: 63.75, z2: 27.9, eaveY: 17.5, ridgeY: 23, inset: 15,
+      wall: { x1: 0.25, z1: 0.25, x2: 61.5, z2: 25.65 }, bottomY: MAIN_TOP, layer: 'roof' });
+    const ws = walls.filter(w => w.tag === 'workshop');
+    if (ws.length) {
+      const y0 = ws[0].y0, top = y0 + ws[0].h;
+      const x1 = -16, x2 = 13.4, z1 = -41.4, z2 = -18;
+      hipFrame(B, { x1: x1 - 3, z1: z1 - 3, x2: x2 + 3, z2: z2 + 3, eaveY: top + 0.1, ridgeY: top + 4.6, inset: 14.7,
+        wall: { x1, z1, x2, z2 }, bottomY: top, layer: 'site' });
+      B.box(x1, y0 - 1, z1, x2, y0, z2, 'concrete', { walk: true });
+    }
+
+    H.house.rooms(B);
+    H.house.lights(B, H.house.defaults);
+    H.site.all(B, {});
+  }
+});
+})();
 
 </script>
 <!-- src/schemes/05-budget-west-coast.js -->
