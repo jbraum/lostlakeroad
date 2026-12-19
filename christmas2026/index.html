@@ -50,9 +50,9 @@ canvas{position:fixed;inset:0;width:100%;height:100%;pointer-events:none}
 <script>{
 const $=i=>document.getElementById(i),scene=$('scene'),calm=matchMedia('(prefers-reduced-motion: reduce)');
 const CLOSED=`<button class="pass" id="open" type="button"><span>Lift pass for</span><b class="who"></b><svg viewBox="0 0 270 20" width="270" height="20" aria-hidden="true"><path d="M0 10h270" stroke="#16444f" stroke-width="3" stroke-dasharray="8 8"/></svg><span>Hop in, we saved<br>you a seat</span><span class="go">Tap to ride</span></button><p class="snd">Turn your sound up!</p>`;
-const OPEN=`<h1>Merry Christmas</h1><p class="name who"></p><div id="ride"><div id="swing"><svg viewBox="0 0 310 64" width="310" height="64" aria-hidden="true" style="display:block"><path d="M155 8v56" stroke="#16323b" stroke-width="7"/><path d="M128 6h54" stroke="#16323b" stroke-width="10" stroke-linecap="round"/></svg><div class="cab"><div class="pane"><img id="photo" alt="James, Thea, Ethan and Karen on the couch in Santa hats with Meiji the dog" hidden></div></div></div></div><p class="wish">Going up! Next stop, 2027</p><p class="hh">Happy Holidays, and all the best in the New Year!</p><p class="love">Love from James, Karen,<br>Ethan, Thea and Meiji</p><button id="music" type="button">Stop the music</button>`;
+const OPEN=`<h1>Merry Christmas</h1><p class="name who"></p><div id="ride"><div id="swing"><svg viewBox="0 0 310 64" width="310" height="64" aria-hidden="true" style="display:block"><path d="M155 8v56" stroke="#16323b" stroke-width="7"/><path d="M128 6h54" stroke="#16323b" stroke-width="10" stroke-linecap="round"/></svg><div class="cab"><div class="pane"><img id="photo" alt="James, Thea, Ethan and Karen on the couch in Santa hats with Meiji the dog" hidden></div></div></div></div><p class="wish">Going up! Next stop, 2027</p><p class="hh">Happy Holidays, and all the best in the New Year!</p><p class="love"><span id="sign">Love</span> from James, Karen,<br>Ethan, Thea and Meiji</p><button id="music" type="button">Stop the music</button>`;
 const base=scene.innerHTML;
-const parts=()=>{let h=location.hash.slice(1);try{h=decodeURIComponent(h)}catch{}const m=h.match(/^(.*)\.([A-Za-z0-9]{22})$/);return m?[m[1],m[2]]:[h,'']};
+const parts=()=>{let h=location.hash.slice(1);try{h=decodeURIComponent(h)}catch{}const m=h.match(/^(.*)\.([A-Za-z0-9]{22})(\.1)?$/);return m?[m[1],m[2],m[3]]:[h,'']};
 // The photo is stored encrypted. Its key is only in the links that are sent out.
 let photoUrl='';const ready=(async()=>{const k=parts()[1];if(!k||!crypto.subtle)return;
  const raw=Uint8Array.from(atob(k+'=='),c=>c.charCodeAt(0)),d=await(await fetch('photo.bin')).arrayBuffer();
@@ -90,7 +90,7 @@ const M={  startMusic() {
 let on=false;
 function music(v){on=v;v?M.startMusic():M.stopMusic();const b=$('music');if(b)b.textContent=v?'Stop the music':'Play music'}
 function draw(open){scene.innerHTML=base+(open?OPEN:CLOSED);scene.classList.toggle('going',open);
- if(open){showPhoto();$('music').onclick=()=>music(!on);$('music').focus({preventScroll:true})}else $('open').onclick=()=>{draw(true);music(true);opened=true;if(!calm.matches)for(let i=0;i<6;i++)setTimeout(()=>burst(),900+i*260)};name()}
+ if(open){showPhoto();$('sign').textContent=parts()[2]?'Love':'Warm wishes';$('music').onclick=()=>music(!on);$('music').focus({preventScroll:true})}else $('open').onclick=()=>{draw(true);music(true);opened=true;if(!calm.matches)for(let i=0;i<6;i++)setTimeout(()=>burst(),900+i*260)};name()}
 let opened=false,sp=[],n=0;const R=Math.random,cols=['#e8384f','#fff','#fff1cf','#16868f','#ffb52e'];
 const fl=Array.from({length:110},()=>({x:R(),y:R(),r:1+R()*2.4,v:.4+R()*.9,p:R()*6}));
 function burst(){const x=innerWidth*(.1+R()*.8),y=innerHeight*(.08+R()*.26),c=cols[R()*5|0];for(let i=0;i<54;i++){const a=R()*6.283,s=3*(.35+R()*.65);sp.push({x,y,vx:Math.cos(a)*s,vy:Math.sin(a)*s,l:1,c:R()<.7?c:'#fff'})}}
